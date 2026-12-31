@@ -1,0 +1,86 @@
+name: Build native unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26+
+        run: |
+          echo "Installed Xcodes:"
+          ls /Applications | grep -i '^Xcode' || true
+          current="$(xcodebuild -version | head -1 | awk '{print $2}')"
+          echo "Default Xcode: $current"
+          if [ "${current%%.*}" -lt 26 ]; then
+            for app in /Applications/Xcode*.app; do
+              v="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null || true)"
+              major="${v%%.*}"
+              case "$major" in ''|*[!0-9]*) continue ;; esac
+              if [ "$major" -ge 26 ]; then
+                echo "Switching to $app (Xcode $v)"
+                sudo xcode-select -s "$app"
+                break
+              fi
+            done
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks | grep -E 'iphoneos|iphonesimulator' || true
+          final="$(xcodebuild -version | head -1 | awk '{print $2}')"
+          if [ "${final%%.*}" -lt 26 ]; then
+            echo "::error:: No Xcode >= 26 available on this runner (found Xcode $final); iOS 26 SDK is required."
+            exit 1
+          fi
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          xcodebuild \
+            -project SkincareCheckin.xcodeproj \
+            -scheme SkincareCheckin \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/Build/Products/Release-iphoneos/SkincareCheckin.app build/Payload/SkincareCheckin.app
+          cd build
+          zip -qr ../SkincareCheckin-native-unsigned.ipa Payload
+          ls -lh ../SkincareCheckin-native-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkincareCheckin-native-unsigned-ipa
+          path: SkincareCheckin-native-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="native-build-${GITHUB_RUN_NUMBER}"
+          gh release create "$TAG" SkincareCheckin-native-unsigned.ipa --title "Skincare Checkin Native $TAG" --notes "Native SwiftUI unsigned IPA built by GitHub Actions."
