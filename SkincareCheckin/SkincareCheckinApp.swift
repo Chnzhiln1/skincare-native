@@ -272,6 +272,11 @@ final class AppStore: ObservableObject {
         didSet { save() }
     }
 
+    /// 跨页共享的选中日期（「今天」与「计划」显示同一天）
+    @Published var selectedDay: Date = Planner.clamp(Date())
+    /// 为 true 时跟随系统日期：跨午夜 / 从后台回来自动切到新的一天
+    @Published var followToday: Bool = true
+
     /// 单文件 JSON，存于 Application Support/SkincareCheckin/data.json
     /// （按交接说明：不用 SwiftData，避开 LiveContainer 环境的不确定性）
     static let storageURL: URL = {
@@ -487,6 +492,30 @@ final class AppStore: ObservableObject {
     func setPlanTypeOverride(_ value: PlanOverride, for type: PlanType, clearingDay date: Date) {
         data.planTypeOverrides[type.rawValue] = value
         data.planOverrides.removeValue(forKey: Planner.key(date))
+    }
+
+    // MARK: 跨页共享的选中日期
+
+    /// 用户手动选日期：选的是今天则继续跟随跨午夜，否则停止自动跟随
+    func pickDay(_ date: Date) {
+        let day = Planner.clamp(date)
+        selectedDay = day
+        followToday = Planner.calendar.isDate(day, inSameDayAs: Date())
+    }
+
+    /// 回到今天并恢复自动跟随
+    func pickToday() {
+        followToday = true
+        selectedDay = Planner.clamp(Date())
+    }
+
+    /// 跨午夜 / 回到前台：若仍在跟随今天则切到新的一天
+    func refreshTodayIfNeeded() {
+        guard followToday else { return }
+        let today = Planner.clamp(Date())
+        if !Planner.calendar.isDate(selectedDay, inSameDayAs: today) {
+            selectedDay = today
+        }
     }
 
     func reset() {
@@ -747,21 +776,16 @@ struct RootView: View {
 struct TodayView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
-    @State private var viewDate: Date = Planner.clamp(Date())
-    /// 为 true 时跟随系统日期：跨午夜 / 从后台回来自动切到新的一天
-    @State private var followToday = true
 
+    /// 当前查看的日期：与「计划」页共享同一份选中日期（store.selectedDay）
+    private var viewDate: Date { store.selectedDay }
     private var rec: DayRecord { store.record(for: viewDate) }
     private var plan: DayPlan { PlanBuilder.build(date: viewDate, out: rec.out) }
     private var info: ProgressInfo { store.progress(for: viewDate) }
     private var isToday: Bool { Planner.calendar.isDateInToday(viewDate) }
 
     private func syncTodayIfNeeded() {
-        guard followToday else { return }
-        let today = Planner.clamp(Date())
-        if !Planner.calendar.isDate(viewDate, inSameDayAs: today) {
-            viewDate = today
-        }
+        store.refreshTodayIfNeeded()
     }
 
     var body: some View {
@@ -791,8 +815,7 @@ struct TodayView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("回到今天") {
                             lightHaptic()
-                            followToday = true
-                            viewDate = Planner.clamp(Date())
+                            store.pickToday()
                         }
                         .font(.subheadline.weight(.semibold))
                     }
@@ -811,8 +834,7 @@ struct TodayView: View {
         HStack(spacing: 10) {
             Button {
                 lightHaptic()
-                followToday = false
-                viewDate = Planner.clamp(Planner.addDays(viewDate, -1))
+                store.pickDay(Planner.addDays(viewDate, -1))
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.headline.weight(.bold))
@@ -835,8 +857,7 @@ struct TodayView: View {
 
             Button {
                 lightHaptic()
-                followToday = false
-                viewDate = Planner.clamp(Planner.addDays(viewDate, 1))
+                store.pickDay(Planner.addDays(viewDate, 1))
             } label: {
                 Image(systemName: "chevron.right")
                     .font(.headline.weight(.bold))
