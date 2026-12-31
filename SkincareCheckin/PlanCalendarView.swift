@@ -269,7 +269,9 @@ struct PlanView: View {
 
     @State private var today: Date = Planner.calendar.startOfDay(for: Date())
     @State private var viewMonth: Date = PlanCalendar.startOfMonth(Date())
-    @State private var selected: Date = Planner.calendar.startOfDay(for: Date())
+
+    /// 选中的日期：与「今天」页共享同一份选中日期（store.selectedDay）
+    private var selected: Date { store.selectedDay }
 
     @State private var editing = false
     @State private var draftAM = ""
@@ -322,9 +324,17 @@ struct PlanView: View {
             .onAppear {
                 rootSize = geo.size
                 syncToday()
+                viewMonth = PlanCalendar.startOfMonth(store.selectedDay)
             }
             .onChange(of: geo.size) { _, newSize in
                 rootSize = newSize
+            }
+            .onChange(of: store.selectedDay) { _, newDay in
+                // 「今天」页改了日期 → 月历翻到该日期所在月份
+                let month = PlanCalendar.startOfMonth(newDay)
+                if !Planner.calendar.isDate(month, equalTo: viewMonth, toGranularity: .month) {
+                    withAnimation(.easeOut(duration: 0.22)) { viewMonth = month }
+                }
             }
             .onPreferenceChange(DoneButtonRectKey.self) { rect in
                 doneButtonRect = rect
@@ -344,6 +354,7 @@ struct PlanView: View {
     private func syncToday() {
         let newToday = Planner.calendar.startOfDay(for: Date())
         if newToday != today { today = newToday }
+        store.refreshTodayIfNeeded()
     }
 
     private var planBackground: some View {
@@ -788,7 +799,7 @@ struct PlanView: View {
             if !Planner.calendar.isDate(date, equalTo: viewMonth, toGranularity: .month) {
                 viewMonth = PlanCalendar.startOfMonth(date)
             }
-            selected = Planner.calendar.startOfDay(for: date)
+            store.pickDay(date)
         }
     }
 
@@ -799,7 +810,7 @@ struct PlanView: View {
         let newMonth = PlanCalendar.addMonths(viewMonth, delta)
         withAnimation(.easeOut(duration: 0.22)) {
             viewMonth = newMonth
-            selected = newMonth
+            store.pickDay(newMonth)
         }
     }
 
