@@ -85,6 +85,24 @@ enum Planner {
 struct AppData: Codable {
     var records: [String: DayRecord] = [:]
     var reviews: [String: String] = [:]
+    /// 计划页：按天覆盖的早/晚文案（key 为 yyyy-MM-dd）
+    var planOverrides: [String: PlanOverride] = [:]
+    /// 计划页：按方案类型覆盖的早/晚文案（key 为 PlanType.rawValue，今天及以后生效）
+    var planTypeOverrides: [String: PlanOverride] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        records = try container.decodeIfPresent([String: DayRecord].self, forKey: .records) ?? [:]
+        reviews = try container.decodeIfPresent([String: String].self, forKey: .reviews) ?? [:]
+        planOverrides = try container.decodeIfPresent([String: PlanOverride].self, forKey: .planOverrides) ?? [:]
+        planTypeOverrides = try container.decodeIfPresent([String: PlanOverride].self, forKey: .planTypeOverrides) ?? [:]
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case records, reviews, planOverrides, planTypeOverrides
+    }
 }
 
 struct DayRecord: Codable, Equatable {
@@ -444,6 +462,31 @@ final class AppStore: ObservableObject {
         guard let decoded = try? JSONDecoder().decode(AppData.self, from: data) else { return false }
         self.data = decoded
         return true
+    }
+
+    // MARK: 计划页覆盖
+
+    /// 某天实际生效的早/晚文案：当天覆盖 > 方案覆盖（今天及以后）> 默认文案
+    func planContent(for date: Date, today: Date) -> PlanOverride {
+        let key = Planner.key(date)
+        let type = PlanCalendar.type(for: date)
+        if let value = data.planOverrides[key] { return value }
+        if let value = data.planTypeOverrides[type.rawValue],
+           Planner.calendar.startOfDay(for: date) >= Planner.calendar.startOfDay(for: today) {
+            return value
+        }
+        return PlanOverride(am: type.defaultAM, pm: type.defaultPM)
+    }
+
+    /// 仅修改此日程：只写当天的覆盖
+    func setPlanOverride(_ value: PlanOverride, for date: Date) {
+        data.planOverrides[Planner.key(date)] = value
+    }
+
+    /// 修改所有将来日程：写该方案类型的覆盖（今天及以后生效），并清除当天单独覆盖
+    func setPlanTypeOverride(_ value: PlanOverride, for type: PlanType, clearingDay date: Date) {
+        data.planTypeOverrides[type.rawValue] = value
+        data.planOverrides.removeValue(forKey: Planner.key(date))
     }
 
     func reset() {
@@ -989,101 +1032,6 @@ struct TodayView: View {
                 }
             }
             .cardSurface()
-        }
-    }
-}
-
-// MARK: - Plan
-
-private struct WeekPlanRow: Identifiable {
-    let id = UUID()
-    let day: String
-    let badge: String
-    let tint: Color
-    let body: String
-}
-
-struct PlanView: View {
-    private let rows: [WeekPlanRow] = [
-        WeekPlanRow(day: "周一", badge: "A 夜 · 阿达帕林", tint: .brand,
-                    body: "早：三式洁面 + 油橄榄 + 保湿 + by365 防晒（出门）。晚：三式洁面 → 阿达帕林豌豆量全脸薄涂 → 等 5–10 分钟 → 观梨/C 乳。不叠其他活性。"),
-        WeekPlanRow(day: "周二", badge: "淡印夜 · 分区", tint: .slate,
-                    body: "早：三酸洁面 + 油橄榄 + 保湿 + by365 防晒（出门）。晚：三式洁面 → 红印点传明酸 / 褐印点光引 → 观梨。没有印子就只做保湿。"),
-        WeekPlanRow(day: "周三", badge: "BHA 夜 · 仅 T 区", tint: .amber,
-                    body: "早：三式洁面 + 油橄榄 + 保湿 + by365 防晒（出门）。晚：三式洁面（不用三酸）→ 两颊先涂乳 → PURID 2–3 滴只涂 T 区 → 等 1–2 分钟 → 观梨薄涂。"),
-        WeekPlanRow(day: "周四", badge: "A 夜 · 阿达帕林", tint: .brand,
-                    body: "同周一。早上三式洁面；晚上只留 A，不叠任何淡印/酸类。"),
-        WeekPlanRow(day: "周五", badge: "淡印夜 · 分区", tint: .slate,
-                    body: "同周二。红印传明酸、褐印光引，分区点涂；不叠同一位置。"),
-        WeekPlanRow(day: "周六", badge: "修护夜 · 留白", tint: Color(red: 0.48, green: 0.54, blue: 0.50),
-                    body: "早：三酸洁面 + 油橄榄 + 保湿 + by365 防晒（出门）。晚：三式洁面 → 眼精华（可省）→ 观梨 + 两颊 C 乳。无酸无 A。"),
-        WeekPlanRow(day: "周日", badge: "修护夜 · 留白", tint: Color(red: 0.48, green: 0.54, blue: 0.50),
-                    body: "早：三式洁面 + 油橄榄 + 保湿 + by365 防晒（出门）。晚：三式洁面 → 观梨 + 两颊 C 乳；褐印稳定可只点光引 1 泵。")
-    ]
-
-    var body: some View {
-        NavigationStack {
-            ZStack {
-                AppBackground()
-                ScrollView {
-                    VStack(spacing: 14) {
-                        ForEach(rows) { row in
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(row.day).font(.headline.weight(.bold))
-                                    Text(row.badge)
-                                        .font(.caption.weight(.bold))
-                                        .foregroundStyle(row.tint)
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 4)
-                                        .background(row.tint.opacity(0.12), in: Capsule())
-                                    Spacer()
-                                }
-                                Text(row.body)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                                    .lineSpacing(2)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            .cardSurface(padding: 14)
-                        }
-
-                        VStack(alignment: .leading, spacing: 8) {
-                            SectionTitle(title: "产品速查", trailing: "现有够用")
-                            VStack(alignment: .leading, spacing: 10) {
-                                DisclosureGroup("继续 / 降频 / 暂停") {
-                                    Text("继续：三式洁面、无语绿茶控油水、油橄榄、优色林光引、达芙文、观梨、适乐肤 C 乳、TO 咖啡因、贝德玛控油乳（按需）、by365 防晒（已决定买，替下玉泽）。\n降频：丝塔芙三酸洁面只在周二、周六早上；红之泥膜冬天最多 1 次/2 周，只涂 T 区。\n暂停：初尹 20% 壬二酸（最多周日褐印米粒量点涂，刺痛即停）；完美日记、理肤泉防晒、玉泽清爽特护 SPF42 不回购（太润，不适合油皮）。\n用完为止：Sounderone 5% 传明酸只点红印 1–2 滴，不湿敷；空瓶后可换拜瑞格传明酸精华（先耳后测 5% 烟酰胺耐受）。\n换购：无语绿茶控油水空瓶后可换溪木源层孔菌控油水（无酸、含香精，定位舒缓水，不替代水杨酸/阿达帕林）。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 6)
-                                }
-                                Divider()
-                                DisclosureGroup("新增采购 / 空瓶换购（有需要再买）") {
-                                    Text("① by365（Naris 娜丽丝）防晒（已决定买）：优先 SA-2 粉感/哑光 60g 或无色防晒啫喱 70g，避开提亮/润色款；约一元硬币或两指长，出门前 15 分钟，避开眼睑边缘 0.5–1cm，户外每 2–3 小时补涂；先试熏眼与可卸性，先买 1 支不囤。\n② 妮维雅男士舒缓保湿刮胡泡 200ml（约 ¥34.9，可选；仅当电动剃须刀支持湿剃时用）。\n③ 可换（空瓶后）：拜瑞格 BioRegen 传明酸精华 30ml（约 ¥99；3% 传明酸 + 5% 烟酰胺 + 1% CLAIR BLANCHE-II）。仅接替周二、周五淡印夜红印位置，只点红印，不与优色林光引叠同一点；先耳后测试 5% 烟酰胺耐受。\n④ 可换（空瓶后）：溪木源层孔菌控油水。仅接替无语绿茶控油水；无酸、含香精，定位舒缓水。\n暂不买：Topix 绿茶 CF、Cos De BAHA 传明酸水/烟酰胺水、言之有物传明酸喷雾、10% 烟酰胺、新酸类、新美白、新壬二酸、Miniso 鼻贴与粉刺针。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 6)
-                                }
-                                Divider()
-                                DisclosureGroup("三条铁律") {
-                                    Text("1. 不挤黑头、不用鼻贴。\n2. 防晒只在出门日，但出门日必须涂。\n3. 连续 2 晚刺痛 → 停 A 和 BHA 各 1 次；脱皮、渗液、持续红斑或明显灼痛 → 停全部活性，尽快皮肤科就诊。")
-                                        .font(.footnote)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.top, 6)
-                                }
-                            }
-                            .padding(14)
-                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 110)
-                }
-                .scrollIndicators(.hidden)
-            }
-            .navigationTitle("计划")
-            .navigationBarTitleDisplayMode(.large)
         }
     }
 }
